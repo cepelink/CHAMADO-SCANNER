@@ -1154,6 +1154,10 @@ var emailjs=function(e){"use strict";class t{constructor(){let e=arguments.lengt
     <textarea id="editChamadoProblema" placeholder="Descreva o que está acontecendo..."></textarea>
     <label>Data de abertura</label>
     <input id="editChamadoData" type="date">
+    <div id="editChamadoUsuarioBox" style="display:none">
+      <label>Aberto por</label>
+      <select id="editChamadoUsuario"></select>
+    </div>
     <label>Status</label>
     <select id="editChamadoStatus" onchange="atualizarVisibilidadeDataResolucaoEdicao()">
       <option value="aberto">Aberto</option>
@@ -3067,6 +3071,21 @@ function atualizarPreviaMudanca(){
   box.style.display = 'block';
 }
 
+// Quem abriu o chamado. Chamados novos guardam o campo "abertoPor"; os antigos
+// caem de volta para o usuário do primeiro registro do histórico.
+function ticketAbertoPor(t){
+  if(!t) return '';
+  if(t.abertoPor) return t.abertoPor;
+  if(Array.isArray(t.historico) && t.historico.length && t.historico[0].usuario) return t.historico[0].usuario;
+  return '';
+}
+// Trecho pronto para as linhas de detalhe: " · Aberto por Fulano" (ou "Importado por ...")
+function fmtAbertoPorTxt(t){
+  const u = ticketAbertoPor(t);
+  if(!u) return t && t.origemImportacao ? ' · Importado de planilha' : '';
+  return (t.origemImportacao ? ' · Importado por ' : ' · Aberto por ') + escapeHtml(u);
+}
+
 async function abrirChamadoMudanca(){
   const s = getScannerChamadoSelecionado();
   const motivo = document.getElementById('chProblema').value.trim();
@@ -3089,6 +3108,7 @@ async function abrirChamadoMudanca(){
   const ticket = {
     id: uid(), tipo: 'mudanca', scanner: s.nome, scannerInfo, problema, status: 'aberto',
     data: new Date().toISOString(),
+    abertoPor: currentUser ? (currentUser.nome || currentUser.login || '') : '',
     mudanca: {
       scannerId: s.id, pcOrigem: origem, pcDestino: '',
       outroScannerId: '', outroScannerNome: '',
@@ -3180,7 +3200,7 @@ async function abrirChamado(){
     contrato: dadosScanner.contrato || ''
   } : null;
 
-  const ticket = { id: uid(), scanner, scannerInfo, problema, status:'aberto', data: new Date().toISOString() };
+  const ticket = { id: uid(), scanner, scannerInfo, problema, status:'aberto', data: new Date().toISOString(), abertoPor: currentUser ? (currentUser.nome || currentUser.login || '') : '' };
   ticket.historico = [{ data: ticket.data, status: 'aberto', texto: problema, usuario: currentUser ? currentUser.nome : null }];
   tickets.unshift(ticket);
   await saveTicket(ticket);
@@ -3225,6 +3245,18 @@ function abrirEditarChamado(id){
   document.getElementById('editChamadoStatus').value = t.status || 'aberto';
   document.getElementById('editChamadoDataResolucao').value = t.dataResolucao ? t.dataResolucao.slice(0, 10) : '';
   document.getElementById('editChamadoErro').textContent = '';
+  // somente o administrador pode informar/corrigir quem abriu o chamado
+  const ehAdminCh = !!(currentUser && currentUser.perfil === 'administrador');
+  document.getElementById('editChamadoUsuarioBox').style.display = ehAdminCh ? 'block' : 'none';
+  if(ehAdminCh){
+    const atual = ticketAbertoPor(t);
+    const nomes = users.map(u => u.nome || u.login).filter(Boolean);
+    if(atual && !nomes.includes(atual)) nomes.push(atual);
+    const selUc = document.getElementById('editChamadoUsuario');
+    selUc.innerHTML = '<option value="">— não informado —</option>' +
+      nomes.map(n => `<option value="${escapeHtml(n)}">${escapeHtml(n)}</option>`).join('');
+    selUc.value = atual || '';
+  }
   atualizarVisibilidadeDataResolucaoEdicao();
   document.getElementById('editChamadoModalOverlay').classList.add('show');
 }
@@ -3258,6 +3290,9 @@ async function salvarEdicaoChamado(){
 
   t.scanner = scanner;
   t.problema = problema;
+  if(currentUser && currentUser.perfil === 'administrador'){
+    t.abertoPor = document.getElementById('editChamadoUsuario').value;
+  }
   const statusAnterior = t.status;
   t.status = status;
 
@@ -3297,7 +3332,7 @@ function exportarChamadosCSV(){
     showToast('Nenhum chamado finalizado para exportar', true);
     return;
   }
-  const cabecalho = ['Scanner', 'Problema', 'Status', 'Data de abertura', 'Data de finalização'].map(csvField).join(';');
+  const cabecalho = ['Scanner', 'Problema', 'Status', 'Aberto por', 'Data de abertura', 'Data de finalização'].map(csvField).join(';');
   const linhas = finalizados
     .slice()
     .sort((a, b) => new Date(a.dataResolucao || a.data) - new Date(b.dataResolucao || b.data))
@@ -3305,6 +3340,7 @@ function exportarChamadosCSV(){
       csvField(t.scanner),
       csvField(t.problema),
       csvField('Resolvido'),
+      csvField(ticketAbertoPor(t)),
       csvField(fmtDate(t.data)),
       csvField(t.dataResolucao ? fmtDate(t.dataResolucao) : '')
     ].join(';'));
@@ -3416,7 +3452,8 @@ async function importarChamadosPlanilha(event){
       problema: problema.toString() + (empresa ? ` (Empresa responsável: ${empresa})` : ''),
       status: dataFechamentoISO ? 'resolvido' : 'aberto',
       data: dataAberturaISO || new Date().toISOString(),
-      origemImportacao: true
+      origemImportacao: true,
+      abertoPor: currentUser ? (currentUser.nome || currentUser.login || '') : ''
     };
     if(dataFechamentoISO) ticket.dataResolucao = dataFechamentoISO;
     novosTickets.push(ticket);
@@ -3580,7 +3617,7 @@ function renderMovs(){
         <span><span class="move-type ${m.tipo === 'ajuste' ? 'ajuste' : (m.tipo === 'entrada' ? 'entrada' : 'troca')}">${labelMovTipo(m.tipo)}</span> ${escapeHtml(m.partNome)}</span>
         <span class="num" style="font-weight:700">${m.tipo === 'ajuste' ? ((m.delta || 0) >= 0 ? '+' : '-') + Math.abs(m.delta || 0) : (m.tipo === 'entrada' ? '+' : '-') + m.qtd}</span>
       </div>
-      <div class="meta">${m.tipo === 'ajuste' ? 'de ' + m.qtdAnterior + ' para ' + m.qtdNova + ' · ' : ''}${fmtDate(m.data)}${m.scanner ? ' · ' + escapeHtml(m.scanner) : ''}${m.obs ? ' · ' + escapeHtml(m.obs) : ''}</div>
+      <div class="meta">${m.tipo === 'ajuste' ? 'de ' + m.qtdAnterior + ' para ' + m.qtdNova + ' · ' : ''}${fmtDate(m.data)}${m.scanner ? ' · ' + escapeHtml(m.scanner) : ''}${m.obs ? ' · ' + escapeHtml(m.obs) : ''}${m.usuario ? ' · Lançado por ' + escapeHtml(m.usuario) : ''}</div>
     </div>`).join('');
 }
 
@@ -3612,7 +3649,7 @@ function renderChamados(){
       ${fmtScannerInfoChamado(t.scannerInfo)}
       ${t.tipo === 'mudanca' && t.mudanca ? `<div class="meta" style="margin-top:2px">🔄 Mudança de máquina: ${escapeHtml(t.mudanca.pcOrigem || 'sem máquina')} → ${escapeHtml(t.mudanca.pcDestino || 'sem máquina')}${t.mudanca.entraScannerNome ? ' · ' + escapeHtml(t.mudanca.entraScannerNome) + ' entra em ' + escapeHtml(t.mudanca.pcOrigem || 'sem máquina') : ''} · ${t.mudanca.aplicada ? '✓ cadastro atualizado em ' + fmtDate(t.mudanca.aplicadaEm) : 'cadastro será atualizado ao finalizar'}</div>` : ''}
       <div class="problem">${escapeHtml(t.problema)}</div>
-      <div class="meta">Aberto em ${fmtDate(t.data)}${t.status === 'resolvido' && t.dataResolucao ? ' · Finalizado em ' + fmtDate(t.dataResolucao) : ''}</div>
+      <div class="meta">Aberto em ${fmtDate(t.data)}${fmtAbertoPorTxt(t)}${t.status === 'resolvido' && t.dataResolucao ? ' · Finalizado em ' + fmtDate(t.dataResolucao) : ''}</div>
       <div class="actions">
         ${t.status !== 'resolvido' ? `<button class="ghost" onclick="avancarStatus('${t.id}')">${t.status === 'aberto' ? 'Marcar em andamento' : 'Marcar resolvido'}</button>` : ''}
         <button class="ghost" onclick="verLinhaDoTempoChamado('${t.id}')">🕐 Linha do tempo</button>
@@ -4071,7 +4108,8 @@ function verLinhaDoTempoChamado(id){
 
   const scannerInfoHtml = fmtScannerInfoChamado(t.scannerInfo);
   document.getElementById('chPrintScannerInfo').innerHTML =
-    `<div class="problem">${escapeHtml(t.problema)}</div>${scannerInfoHtml || ''}`;
+    `<div class="problem">${escapeHtml(t.problema)}</div>${scannerInfoHtml || ''}`
+    + (ticketAbertoPor(t) ? `<div class="meta" style="margin-top:2px">${t.origemImportacao ? 'Importado por' : 'Aberto por'} <b>${escapeHtml(ticketAbertoPor(t))}</b> em ${fmtDate(t.data)}</div>` : '');
 
   // Monta a linha do tempo a partir do histórico registrado a cada mudança
   // de status. Chamados abertos antes desse recurso existir não têm
@@ -4079,7 +4117,7 @@ function verLinhaDoTempoChamado(id){
   // existiram: abertura e, se houver, finalização.
   const pontos = Array.isArray(t.historico) && t.historico.length
     ? t.historico.slice()
-    : [{ data: t.data, status: 'aberto', texto: t.problema, usuario: null }];
+    : [{ data: t.data, status: 'aberto', texto: t.problema, usuario: ticketAbertoPor(t) || null }];
 
   if(!Array.isArray(t.historico) && t.status === 'resolvido' && t.dataResolucao){
     pontos.push({ data: t.dataResolucao, status: 'resolvido', texto: '', usuario: null });
@@ -4377,7 +4415,7 @@ function renderDashboard(){
           <span class="status-pill status-${t.status}">${t.status === 'aberto' ? 'Aberto' : 'Em andamento'}</span>
         </div>
         <div class="problem">${escapeHtml(t.problema || '')}</div>
-        <div class="meta">${fmtDate(t.data)}</div>
+        <div class="meta">${fmtDate(t.data)}${fmtAbertoPorTxt(t)}</div>
       </div>`).join('')
     : `<div class="empty"><span class="glyph">✓</span>Nenhum chamado em aberto.</div>`;
 }
@@ -4748,7 +4786,7 @@ function gerarRelatorioChamados(){
           <span class="status-pill status-${t.status}">${statusLbl}</span>
         </div>
         <div class="problem">${escapeHtml(t.problema || '')}</div>
-        <div class="meta">Série ${serie} · Empresa ${empresa} · Aberto em ${fmtDate(t.data)}${t.status === 'resolvido' && t.dataResolucao ? ' · Finalizado em ' + fmtDate(t.dataResolucao) : ''} · ${tempoTxt}</div>
+        <div class="meta">Série ${serie} · Empresa ${empresa} · Aberto em ${fmtDate(t.data)}${fmtAbertoPorTxt(t)}${t.status === 'resolvido' && t.dataResolucao ? ' · Finalizado em ' + fmtDate(t.dataResolucao) : ''} · ${tempoTxt}</div>
       </div>`;
     }).join('')}
   `;
