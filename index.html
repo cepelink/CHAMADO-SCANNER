@@ -4498,6 +4498,76 @@ function imprimirRelatorio(btn){
   window.print();
 }
 
+// Seção "Trocas por contador": para cada scanner + peça, lista as trocas com o contador
+// informado e quantas imagens passaram desde a troca anterior da mesma peça no mesmo scanner.
+function buildTrocasPorContadorHtml(trocasPeriodo){
+  if(!trocasPeriodo.length) return '';
+  const chave = m => (m.scanner || '(sem identificação)') + '||' + (m.partId || m.partNome);
+  const ordena = (a,b) => new Date(a.data) - new Date(b.data);
+
+  // intervalo calculado sobre TODAS as trocas (inclusive anteriores ao período filtrado)
+  const grupos = {};
+  movements.filter(m => m.tipo === 'troca').forEach(m => {
+    (grupos[chave(m)] = grupos[chave(m)] || []).push(m);
+  });
+  const intervalo = {}; // id da troca -> imagens desde a troca anterior com contador
+  Object.values(grupos).forEach(lista => {
+    lista.sort(ordena);
+    let anterior = null;
+    lista.forEach(m => {
+      if(m.contadorImagens != null){
+        if(anterior != null && m.contadorImagens >= anterior) intervalo[m.id] = m.contadorImagens - anterior;
+        anterior = m.contadorImagens;
+      }
+    });
+  });
+
+  // agrupa as trocas do período: scanner -> peça
+  const porScanner = {};
+  trocasPeriodo.forEach(m => {
+    const sc = m.scanner || '(sem identificação)';
+    porScanner[sc] = porScanner[sc] || {};
+    (porScanner[sc][m.partNome] = porScanner[sc][m.partNome] || []).push(m);
+  });
+
+  const fmtN = n => n.toLocaleString('pt-BR');
+  let semContador = 0;
+  const blocos = Object.keys(porScanner).sort().map(sc => {
+    const pecas = porScanner[sc];
+    const tabelas = Object.keys(pecas).sort().map(peca => {
+      const lista = pecas[peca].slice().sort(ordena);
+      const qtdTotal = lista.reduce((t,m) => t + m.qtd, 0);
+      const ints = lista.map(m => intervalo[m.id]).filter(v => v != null);
+      const media = ints.length ? Math.round(ints.reduce((t,v) => t + v, 0) / ints.length) : null;
+      const linhas = lista.map(m => {
+        if(m.contadorImagens == null) semContador++;
+        const iv = intervalo[m.id];
+        return `<tr>
+          <td>${fmtDate(m.data)}</td>
+          <td class="num">${m.contadorImagens != null ? fmtN(m.contadorImagens) : '—'}</td>
+          <td class="num"><span class="qty-badge low">${m.qtd}</span></td>
+          <td class="num">${iv != null ? fmtN(iv) : '—'}</td>
+        </tr>`;
+      }).join('');
+      return `
+        <div style="margin:10px 0 4px;font-weight:600">${escapeHtml(peca)}
+          <span class="hint" style="font-weight:400"> · ${lista.length} troca(s) · ${qtdTotal} peça(s)${media != null ? ' · média de ' + fmtN(media) + ' imagens entre trocas' : ''}</span>
+        </div>
+        <table><thead><tr>
+          <th>Data</th><th style="text-align:right">Contador</th><th style="text-align:right">Qtd. trocada</th><th style="text-align:right">Imagens desde a troca anterior</th>
+        </tr></thead><tbody>${linhas}</tbody></table>`;
+    }).join('');
+    const info = getScannerInfoByNome(sc);
+    const serie = info && info.numeroSerie ? ' · Série ' + escapeHtml(info.numeroSerie) : '';
+    return `<h3 style="margin:14px 0 0;font-size:14px">${escapeHtml(sc)}${serie}</h3>${tabelas}`;
+  }).join('');
+
+  return `
+    <h2 style="margin-top:16px">Trocas por contador</h2>
+    <div class="hint" style="margin-bottom:6px">Mostra o contador de imagens registrado em cada troca e quantas imagens passaram desde a troca anterior da mesma peça no mesmo scanner.${semContador ? ' Trocas sem contador informado aparecem com "—" e não entram na média.' : ''}</div>
+    ${blocos}`;
+}
+
 function gerarRelatorio(){
   const scannerFiltro = document.getElementById('relScanner').value;
   const periodo = document.getElementById('relPeriodo').value;
@@ -4565,6 +4635,7 @@ function gerarRelatorio(){
     <div class="hint" style="margin-bottom:8px;font-size:13px">Total de trocas: <strong style="color:var(--text)">${trocas.length}</strong> · Peças trocadas: <strong style="color:var(--text)">${totalGeral}</strong></div>
     <table><thead><tr><th>Peça</th><th style="text-align:right">Qtd. trocada</th></tr></thead><tbody>${linhasPeca}</tbody></table>
     ${porScannerHtml}
+    ${buildTrocasPorContadorHtml(trocas)}
   `;
 
   detalhe.innerHTML = `
